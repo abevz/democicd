@@ -65,7 +65,7 @@ scan:
 
 sign:
   stage: sign
-  image: alpine:3.19
+  image: alpine:3.24.2
   <<: *vault_token
   dependencies: [build]
   script:
@@ -87,7 +87,7 @@ sign:
 
 deploy:
   stage: deploy
-  image: alpine:3.19
+  image: alpine:3.24.2
   <<: *vault_token
   dependencies: [build]
   script:

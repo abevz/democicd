@@ -44,3 +44,10 @@ not push to the private Harbor registry or sign images.
   ArgoCD app-of-apps that deploys this service.
 - [`platform-iac`](https://github.com/abevz/platform-iac) — cluster
   provisioning (OpenTofu + Ansible on Proxmox).
+
+
+## Public example data
+
+This public line preserves the order, author identities and dates of the existing public commits while rewriting environment-specific data. Paths are explicitly listed in PUBLIC-ALLOWLIST.txt. Internal domains, addresses, machine paths and contact values are replaced with documentation examples under example.com/example.internal and 192.0.2.0/24 or 198.51.100.0/24. No runtime secrets, key material, kubeconfig, state, saved plans or encrypted secret files are published.
+
+Only the reviewed Go/Alpine patch/minor preparation is overlaid. Build/test jobs and Docker use Go 1.27.2. The module retains its Go 1.25.3 minimum; the existing golangci-lint 2.12.2 job stays on its original Go 1.25 line because it cannot decode Go 1.27 export data. No additional linter upgrade is included. Image publishing and the AWS OIDC example require a manual workflow dispatch with publish=true; ordinary pushes and pull requests only run local checks. The role ARN is a documentation placeholder. The unpublished local source-main commit is not part of this line.

@@ -1,0 +1,10 @@
+__pycache__/
+.cache/
+helloworld
+*.sops.*
+*.key
+*.pem
+*.crt
+*.tfstate*
+*.tfplan
+*secrets*/
