@@ -4,21 +4,32 @@ metadata:
   labels:
     app: democicd
   name: democicd
+  namespace: demo-app
 spec:
   replicas: 1
   selector:
     matchLabels:
       app: democicd
-  strategy: {}
   template:
     metadata:
       labels:
         app: democicd
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets:
+        - name: registry-creds
       containers:
-      - image: <PLACEHOLDER> 
-        name: democicd
-        resources: {}
-      imagePullSecrets: 
-      - name: gitlab-registry-creds          
-status: {}
+        - name: democicd
+          image: harbor.example.com/demo/democicd@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            readOnlyRootFilesystem: true
+          ports:
+            - containerPort: 8080

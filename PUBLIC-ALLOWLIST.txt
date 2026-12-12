@@ -1,8 +1,6 @@
 .github/workflows/ci.yml
 .gitignore
 .gitlab-ci.yml
-AGENTS.md
-CLAUDE.md
 Deployment.yaml
 Dockerfile
 PUBLIC-ALLOWLIST.txt
@@ -10,3 +8,4 @@ README.md
 Service.yaml
 go.mod
 main.go
+main_test.go
