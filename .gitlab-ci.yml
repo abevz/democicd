@@ -10,8 +10,6 @@ variables:
   IMAGE_TAG: $CI_COMMIT_SHORT_SHA
   IMAGE: $IMAGE_REPO:$IMAGE_TAG
   VAULT_ADDR: https://vault.example.com
-  VAULT_SKIP_VERIFY: "true"
-  GITOPS_REPO_ID: "3"
   GITOPS_DEPLOY_FILE: lab-cluster%2Fdemocicd%2Fdeployment.yaml
 
 .vault_token: &vault_token
@@ -29,13 +27,13 @@ build:
   script:
     - /kaniko/executor --force
         --registry-mirror harbor.example.com/dockerhub-proxy
-        --skip-tls-verify
-        --skip-tls-verify-pull
         --context "$CI_PROJECT_DIR"
         --dockerfile "$CI_PROJECT_DIR/Dockerfile"
         --destination "$IMAGE"
         --digest-file "$CI_PROJECT_DIR/image-digest.txt"
     - DIGEST=$(cat "$CI_PROJECT_DIR/image-digest.txt")
+    - test "${#DIGEST}" -eq 71
+    - printf '%s\n' "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'
     - printf 'IMAGE_DIGEST=%s\nIMAGE_REF=%s@%s\n' "$DIGEST" "$IMAGE_REPO" "$DIGEST" > build.env
   artifacts:
     reports:
@@ -46,20 +44,30 @@ build:
 scan:
   stage: scan
   image:
-    name: aquasec/trivy:latest
+    name: aquasec/trivy:0.76.0@sha256:2416d1f74045b57274df1a340eee6b510cacd73c66a6ccb8da092b117eb7d222
     entrypoint: [""]
   <<: *vault_token
+  dependencies: [build]
   script:
-    - apk add --no-cache curl
+    - apk add --no-cache curl jq
     - |
-      export VAULT_TOKEN=$(curl -sfk -X POST -H 'Content-Type: application/json' \
+      set +x
+      set -eu -o pipefail
+      umask 077
+      unset TRIVY_USERNAME TRIVY_PASSWORD
+      DOCKER_CONFIG=$(mktemp -d)
+      export DOCKER_CONFIG
+      trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+      trap 'exit 1' HUP INT TERM
+      VAULT_TOKEN=$(curl -fsS -X POST -H 'Content-Type: application/json' \
         -d "{\"role\":\"ci-cosign\",\"jwt\":\"$VAULT_ID_TOKEN\"}" \
-        $VAULT_ADDR/v1/auth/jwt/login | sed 's/.*"client_token":"\([^"]*\)".*/\1/')
-      SECRET=$(curl -sfk -H "X-Vault-Token: $VAULT_TOKEN" $VAULT_ADDR/v1/secret/data/ci/harbor)
-      export TRIVY_USERNAME=$(echo "$SECRET" | sed 's/.*"username":"\([^"]*\)".*/\1/')
-      export TRIVY_PASSWORD=$(echo "$SECRET" | sed 's/.*"password":"\([^"]*\)".*/\1/')
-      export TRIVY_INSECURE=true
-    - trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed "$IMAGE"
+        "$VAULT_ADDR/v1/auth/jwt/login" | jq -er '.auth.client_token')
+      SECRET=$(curl -fsS -H "X-Vault-Token: $VAULT_TOKEN" "$VAULT_ADDR/v1/secret/data/ci/harbor")
+      HARBOR_USER=$(printf '%s' "$SECRET" | jq -er '.data.data.username')
+      printf '%s' "$SECRET" | jq -er '.data.data.password' | \
+        trivy registry login --username "$HARBOR_USER" --password-stdin "$HARBOR_REGISTRY"
+      unset SECRET VAULT_TOKEN HARBOR_USER
+      trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed "$IMAGE_REF"
   tags: [kubernetes]
   only: [main]
 
@@ -70,18 +78,26 @@ sign:
   dependencies: [build]
   script:
     - apk add --no-cache curl unzip
-    - wget -qO /tmp/vault.zip https://releases.hashicorp.com/vault/1.17.0/vault_1.17.0_linux_amd64.zip && unzip -q /tmp/vault.zip -d /usr/local/bin/
-    - wget -qO /usr/local/bin/cosign https://github.com/sigstore/cosign/releases/download/v2.4.3/cosign-linux-amd64 && chmod +x /usr/local/bin/cosign
+    - curl -fsSL -o /tmp/vault.zip https://releases.hashicorp.com/vault/1.17.0/vault_1.17.0_linux_amd64.zip
+    - echo '79263a65e3f98b42ce9fe6a955231466435d84fbd56e3fea393418985156fe7d  /tmp/vault.zip' | sha256sum -c -
+    - unzip -q /tmp/vault.zip vault -d /usr/local/bin/
+    - curl -fsSL -o /usr/local/bin/cosign https://github.com/sigstore/cosign/releases/download/v2.4.3/cosign-linux-amd64
+    - echo 'caaad125acef1cb81d58dcdc454a1e429d09a750d1e9e2b3ed1aed8964454708  /usr/local/bin/cosign' | sha256sum -c -
+    - chmod +x /usr/local/bin/cosign
     - |
-      export VAULT_TOKEN=$(vault write -field=token auth/jwt/login role=ci-cosign jwt="$VAULT_ID_TOKEN")
+      set -eu -o pipefail
+      umask 077
+      trap 'rm -f /tmp/cosign.key /root/.docker/config.json' EXIT
+      VAULT_TOKEN=$(vault write -field=token auth/jwt/login role=ci-cosign jwt="$VAULT_ID_TOKEN")
+      export VAULT_TOKEN
       vault kv get -field=private_key secret/ci/cosign > /tmp/cosign.key
-      export COSIGN_PASSWORD=$(vault kv get -field=password secret/ci/cosign)
+      COSIGN_PASSWORD=$(vault kv get -field=password secret/ci/cosign)
+      export COSIGN_PASSWORD
       HARBOR_USER=$(vault kv get -field=username secret/ci/harbor)
       HARBOR_PASS=$(vault kv get -field=password secret/ci/harbor)
       mkdir -p /root/.docker
       echo "{\"auths\":{\"harbor.example.com\":{\"auth\":\"$(echo -n "$HARBOR_USER:$HARBOR_PASS" | base64 | tr -d '\n')\"}}}" > /root/.docker/config.json
       cosign sign --key /tmp/cosign.key --yes "$IMAGE_REF"
-      rm -f /tmp/cosign.key /root/.docker/config.json
   tags: [kubernetes]
   only: [main]
 
@@ -91,34 +107,33 @@ deploy:
   <<: *vault_token
   dependencies: [build]
   script:
-    - apk add --no-cache curl
+    - apk add --no-cache curl jq
     - |
-      set -eu
+      set -eu -o pipefail
+      : "${GITOPS_REPO_ID:?Set the target GitLab project ID}"
       if [ -n "${GITOPS_TOKEN_OVERRIDE:-}" ]; then
         GITOPS_TOKEN="$GITOPS_TOKEN_OVERRIDE"
       else
-        VAULT_TOKEN=$(curl -sfk -X POST \
+        VAULT_TOKEN=$(curl -fsS -X POST \
           -H 'Content-Type: application/json' \
           -d "{\"role\":\"ci-cosign\",\"jwt\":\"$VAULT_ID_TOKEN\"}" \
-          $VAULT_ADDR/v1/auth/jwt/login | sed 's/.*"client_token":"\([^"]*\)".*/\1/')
-        GITOPS_TOKEN=$(curl -sfk -H "X-Vault-Token: $VAULT_TOKEN" \
-          $VAULT_ADDR/v1/secret/data/ci/gitops | sed 's/.*"token":"\([^"]*\)".*/\1/')
+          $VAULT_ADDR/v1/auth/jwt/login | jq -er '.auth.client_token')
+        GITOPS_TOKEN=$(curl -fsS -H "X-Vault-Token: $VAULT_TOKEN" \
+          $VAULT_ADDR/v1/secret/data/ci/gitops | jq -er '.data.data.token')
       fi
-      FILE_JSON=$(curl -sfk -H "PRIVATE-TOKEN: $GITOPS_TOKEN" \
+      FILE_JSON=$(curl -fsS -H "PRIVATE-TOKEN: $GITOPS_TOKEN" \
         "https://gitlab.example.com/api/v4/projects/$GITOPS_REPO_ID/repository/files/$GITOPS_DEPLOY_FILE?ref=main")
-      LAST_COMMIT_ID=$(printf '%s' "$FILE_JSON" | sed 's/.*"last_commit_id":"\([^"]*\)".*/\1/')
-      NEW_CONTENT=$(printf '%s' "$FILE_JSON" | sed 's/.*"content":"\([^"]*\)".*/\1/' | \
-        tr -d '\n' | base64 -d | \
+      LAST_COMMIT_ID=$(printf '%s' "$FILE_JSON" | jq -er '.last_commit_id')
+      NEW_CONTENT=$(printf '%s' "$FILE_JSON" | jq -er '.content' | base64 -d | \
         sed "s|image: harbor.example.com/demo/democicd.*|image: $IMAGE_REF|" | \
         base64 | tr -d '\n')
-      HTTP_STATUS=$(curl -sk -o /tmp/gitops-update-response.json -w "%{http_code}" -X PUT \
+      HTTP_STATUS=$(curl -sS -o /dev/null -w "%{http_code}" -X PUT \
         -H "PRIVATE-TOKEN: $GITOPS_TOKEN" \
         -H 'Content-Type: application/json' \
         "https://gitlab.example.com/api/v4/projects/$GITOPS_REPO_ID/repository/files/$GITOPS_DEPLOY_FILE" \
         -d "{\"branch\":\"main\",\"last_commit_id\":\"$LAST_COMMIT_ID\",\"content\":\"$NEW_CONTENT\",\"encoding\":\"base64\",\"commit_message\":\"chore: update democicd image to $CI_COMMIT_SHORT_SHA ($IMAGE_DIGEST)\"}")
       if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
         echo "GitOps update failed with HTTP $HTTP_STATUS"
-        cat /tmp/gitops-update-response.json
         exit 1
       fi
   tags: [kubernetes]

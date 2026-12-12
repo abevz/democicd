@@ -1,53 +1,65 @@
 # democicd
 
-Minimal Go HTTP service used as the workload for a full signed CI/CD supply
-chain, deployed into the [`platform-iac-gitops`](https://github.com/abevz/platform-iac-gitops)
-GitOps repo.
+A small Go service for tracing one container image from build to Kubernetes.
+`GET /` on port `8080` returns HTTP 200 with the body `Hello, World!`.
 
-## Pipeline
+## GitHub checks
 
-`.gitlab-ci.yml` runs the deploy path on every push to `main`:
+[GitHub Actions](.github/workflows/ci.yml) runs Go tests with the race detector
+and coverage, lints the code, builds the binary and smoke-tests it over HTTP
+on pull requests and pushes to `main`. These jobs run the binary directly.
+The reusable Docker workflow and the AWS OIDC example require a manual
+dispatch with `publish=true`. The AWS role ARN is a placeholder.
 
-1. **build** — Kaniko builds the image (no Docker daemon) and pushes it to
-   a private Harbor registry.
-2. **scan** — Trivy blocks the pipeline on any CRITICAL, fixable
-   vulnerability in the image.
-3. **sign** — Vault-issued short-lived credentials are used to cosign-sign
-   the image by digest.
-4. **deploy** — the pipeline commits the new image digest into the GitOps
-   repo (`lab-cluster/democicd/deployment.yaml`), which ArgoCD then syncs to
-   the cluster.
+## GitLab example
 
-Every stage authenticates to Vault with a CI-issued JWT (OIDC-style) rather
-than a long-lived secret; credentials are fetched per-job and never stored in
-CI variables. Kyverno on the cluster enforces `require-signed-images`, so an
-unsigned or unscanned image cannot be admitted even if the pipeline were
-bypassed.
+[The sample pipeline](.gitlab-ci.yml) illustrates four ordered stages on
+`main`. The hostnames under `example.com` are placeholders.
 
-`.github/workflows/ci.yml` runs a separate, registry-agnostic check (test,
-lint, build, smoke test, `docker build`) on GitHub for portability — it does
-not push to the private Harbor registry or sign images.
+1. **Build.** Kaniko pushes a commit-tagged image to Harbor using the runner's
+   Docker configuration. It records the digest in a dotenv artifact so the
+   next three jobs receive the same `IMAGE_REF` (`repository@sha256:…`).
+2. **Scan.** Trivy scans that digest and fails the job on fixable CRITICAL
+   vulnerabilities. A failed scan blocks the signing stage.
+3. **Sign.** Cosign signs the same digest with a key fetched from Vault.
+4. **Deploy.** The job uses the GitLab Files API to update the image in
+   [lab-cluster/democicd/deployment.yaml](https://github.com/abevz/platform-iac-gitops/blob/main/lab-cluster/democicd/deployment.yaml)
+   on the target GitOps project's `main` branch. The
+   [Argo CD Application](https://github.com/abevz/platform-iac-gitops/blob/main/lab-cluster/apps/democicd.yaml)
+   watches `lab-cluster/democicd` at `HEAD` with automated sync to `demo-app`.
 
-## Repo contents
+The [Kyverno policy](https://github.com/abevz/platform-iac-gitops/blob/main/lab-cluster/kyverno-policies/require-signed-images.yaml)
+`require-image-signature` checks Cosign signatures for matching Harbor images
+on Pods in `demo-app`. The signature alone provides no evidence of a Trivy
+scan. This example produces no scan attestation.
 
-| Path | Purpose |
-|---|---|
-| `main.go` | The HTTP service itself |
-| `Dockerfile` | Multi-stage build (Go builder → Alpine runtime) |
-| `Deployment.yaml`, `Service.yaml` | Kubernetes manifests (mirrored into the GitOps repo for ArgoCD) |
-| `.gitlab-ci.yml` | Build → scan → sign → deploy pipeline |
-| `.github/workflows/ci.yml` | Test/lint/build check for GitHub |
+[Deployment.yaml](Deployment.yaml) and [Service.yaml](Service.yaml) are local
+examples of the same workload contract. Both resources are named `democicd`
+in `demo-app`. The Service selects `app: democicd` and forwards port `80` to
+`8080`. Replace the all-zero digest with a signed image and provision
+`registry-creds` before use. Argo CD reads the separate GitOps manifests.
 
-## Related repos
+## Runner prerequisites
 
-- [`platform-iac-gitops`](https://github.com/abevz/platform-iac-gitops) —
-  ArgoCD app-of-apps that deploys this service.
-- [`platform-iac`](https://github.com/abevz/platform-iac) — cluster
-  provisioning (OpenTofu + Ansible on Proxmox).
+Use a Linux amd64 runner with trusted CA certificates, registry credentials
+at `/dockerconfig/config.json` for Kaniko and a target `GITOPS_REPO_ID`.
+Configure Vault JWT authentication for the scan, sign and deploy jobs,
+including the Harbor credentials, signing key and GitOps token. Deploy also
+accepts a protected `GITOPS_TOKEN_OVERRIDE`.
 
+The public [runner policies](https://github.com/abevz/platform-iac-gitops/tree/main/lab-cluster/network-policies/gitlab-runner)
+are a default-deny baseline. Running this pipeline requires job-specific
+egress rules. Allow DNS and HTTPS to the services each job uses, including
+redirects and registry authentication endpoints.
 
-## Public example data
+- GitLab for source, artifacts and the GitOps API, Harbor for image pulls,
+  pushes and signatures, and Vault for credentials.
+- The configured base image mirror or upstream registry, Alpine package
+  repositories and Trivy database registries (`mirror.gcr.io`, `ghcr.io`).
+- HashiCorp Releases (`releases.hashicorp.com`) for Vault, GitHub and its
+  release asset hosts for Cosign, and the Sigstore transparency log (Rekor)
+  for the default Cosign signing flow.
 
-This public line preserves the order, author identities and dates of the existing public commits while rewriting environment-specific data. Paths are explicitly listed in PUBLIC-ALLOWLIST.txt. Internal domains, addresses, machine paths and contact values are replaced with documentation examples under example.com/example.internal and 192.0.2.0/24 or 198.51.100.0/24. No runtime secrets, key material, kubeconfig, state, saved plans or encrypted secret files are published.
-
-Only the reviewed Go/Alpine patch/minor preparation is overlaid. Build/test jobs and Docker use Go 1.27.2. The module retains its Go 1.25.3 minimum; the existing golangci-lint 2.12.2 job stays on its original Go 1.25 line because it cannot decode Go 1.27 export data. No additional linter upgrade is included. Image publishing and the AWS OIDC example require a manual workflow dispatch with publish=true; ordinary pushes and pull requests only run local checks. The role ARN is a documentation placeholder. The unpublished local source-main commit is not part of this line.
+For restricted networks, prepare job images with the tools already installed,
+adapt the download steps and mirror the databases internally. Runner image
+pulls also require registry access from the nodes.
