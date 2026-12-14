@@ -14,7 +14,7 @@ dispatch with `publish=true`. The AWS role ARN is a placeholder.
 ## GitLab example
 
 [The sample pipeline](.gitlab-ci.yml) illustrates four ordered stages on
-`main`. The hostnames under `example.com` are placeholders.
+`main`. It uses example domains and includes no credentials or deployment state.
 
 1. **Build.** Kaniko pushes a commit-tagged image to Harbor using the runner's
    Docker configuration. It records the digest in a dotenv artifact so the
