@@ -3,11 +3,46 @@
 A small Go service for tracing one container image from build to Kubernetes.
 `GET /` on port `8080` returns HTTP 200 with the body `Hello, World!`.
 
+## Helm chart
+
+The [standalone chart](chart/democicd/README.md) creates a Deployment and a
+ClusterIP Service per release. The container runs as a non-root user with a
+read-only root filesystem. The GitOps deployment stays separate.
+
+Lint the chart and compare two profiles locally. The default uses one replica
+and Service port `80`. The second uses two replicas and Service port `8081`.
+Both forward traffic to container port `8080`.
+
+```sh
+helm lint --strict chart/democicd
+helm template demo chart/democicd --namespace demo-helm
+helm template demo chart/democicd --namespace demo-helm \
+  --set replicaCount=2 --set service.port=8081
+```
+
+The [default values](chart/democicd/values.yaml) use a placeholder image.
+Before installing, verify the image signature. Set `IMAGE_REPOSITORY` to the
+registry and path without a tag or digest. Set `IMAGE_DIGEST` to `sha256:`
+followed by the 64 lowercase hexadecimal digits of the verified digest.
+
+```sh
+helm install demo chart/democicd --namespace demo-helm --create-namespace \
+  --set-string image.repository="${IMAGE_REPOSITORY:?}" \
+  --set-string image.digest="${IMAGE_DIGEST:?}"
+```
+
+For authenticated pulls, create the Secret in `demo-helm` first and pass
+`--set 'imagePullSecrets[0].name=registry-creds'`. See the
+[values reference](chart/democicd/README.md#values) for resource settings
+and image pull options.
+
 ## GitHub checks
 
 [GitHub Actions](.github/workflows/ci.yml) runs Go tests with the race detector
-and coverage, lints the code, builds the binary and smoke-tests it over HTTP
-on pull requests and pushes to `main`. These jobs run the binary directly.
+and coverage, lints the code, builds the binary and smoke-tests it over HTTP.
+It also lints and renders the Helm chart. These checks run on pull requests
+and pushes to `main` without a cluster.
+
 The reusable Docker workflow and the AWS OIDC example require a manual
 dispatch with `publish=true`. The AWS role ARN is a placeholder.
 
