@@ -44,6 +44,29 @@ jobs:
       - name: Run golangci-lint
         run: golangci-lint run
 
+  chart:
+    name: Check Helm chart
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Verify and unpack Helm
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo helm.tar.gz https://get.helm.sh/helm-v4.3.0-linux-amd64.tar.gz
+          echo '86584a54def73570558f66f5111cc53dfed56689637ae32c1201205d494f54fb  helm.tar.gz' | sha256sum --check
+          tar -xzf helm.tar.gz linux-amd64/helm
+          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
+
+      - name: Lint and render chart
+        run: |
+          helm lint --strict chart/democicd
+          helm template demo chart/democicd --namespace demo-helm > /dev/null
+
   build:
     name: Build & Test
     runs-on: ubuntu-latest

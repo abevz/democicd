@@ -1,0 +1,5 @@
+apiVersion: v2
+name: democicd
+description: Run the democicd Go HTTP service with a digest-pinned image.
+type: application
+version: 0.1.0

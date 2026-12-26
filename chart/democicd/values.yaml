@@ -1,0 +1,21 @@
+replicaCount: 1
+
+# Render-only example. Replace both fields with a signed image before deployment.
+image:
+  repository: harbor.example.com/demo/democicd
+  digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  pullPolicy: IfNotPresent
+
+# Reference existing Secrets in the release namespace by name.
+imagePullSecrets: []
+
+service:
+  port: 80
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi
